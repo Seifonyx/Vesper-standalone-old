@@ -42,7 +42,7 @@ final class SpotifyTests: XCTestCase {
 
     func testSignInSendsOnlyTheChallenge() {
         // RFC 7636, appendix B.
-        XCTAssertEqual(PKCE.challenge(for: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWW2LWuyNkfuM")
+        XCTAssertEqual(PKCE.challenge(for: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
         XCTAssertEqual(PKCE.verifier().count, 64)
         let q = queryItems(store.authorizeURL(challenge: "abc", state: "s1"))
         XCTAssertEqual(q["client_id"], "client123")
