@@ -45,8 +45,10 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(song.waitForExistence(timeout: 15))
         song.tap()
 
-        let mini = app.buttons["mini-player"]
-        XCTAssertTrue(mini.waitForExistence(timeout: 10), "the mini player appears")
+        // iOS 26 keeps two copies of the bar above the tabs (open and folded); tap the one on screen.
+        let minis = app.buttons.matching(identifier: "mini-player")
+        XCTAssertTrue(minis.firstMatch.waitForExistence(timeout: 10), "the mini player appears")
+        let mini = (0..<minis.count).map { minis.element(boundBy: $0) }.first { $0.isHittable } ?? minis.firstMatch
         shot("mini-player")
         mini.tap()
 
