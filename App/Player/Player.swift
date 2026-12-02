@@ -8,7 +8,9 @@ import SwiftUI
 /// - the engine (files, downloaded server songs and episodes): every Audio Lab effect;
 /// - the engine in live mode (MP3 and AAC radio): every effect but speed;
 /// - the system player (HLS radio, songs still downloading): no effects, and a downloading song moves over to the
-///   engine at the same spot once its file is complete.
+///   engine at the same spot once its file is complete;
+/// - the Spotify app (Spotify songs), told what to play through Spotify's API: no effects. Each run of Spotify songs in
+///   the queue is handed over at once, so Spotify carries on by itself while Vesper is in the background.
 @MainActor
 final class Player: ObservableObject {
     enum Output: Equatable { case engine, live, stream, spotify }
@@ -27,6 +29,12 @@ final class Player: ObservableObject {
     private let library: LibraryStore
     /// Set by the app once the sources exist; files play without it.
     var resolver: MediaResolver?
+    /// Set by the app; Spotify songs need it.
+    var spotify: SpotifyStore?
+    private var spotifyTimer: Timer?
+    private var spotifyRun: [String] = []
+    private var lastSpotifyProgress: TimeInterval = 0
+    private var polling = false
     private let stream = StreamPlayer()
     private var live: LiveStream?
     private var liveReady = false
@@ -61,14 +69,17 @@ final class Player: ObservableObject {
     func resume() {
         guard current != nil, !isLoading else { return }
         do {
-            try activateSession()
+            // Spotify plays its own sound: taking the audio session would stop it.
+            if output != .spotify { try activateSession() }
             switch output {
             case .engine: try engine.play()
             case .stream: stream.play()
             case .live:
                 // A station picks up where it is now, not where you paused.
                 if live == nil, let track = current, let url = track.remoteURL { startLive(url) }
-            case .spotify: break
+            case .spotify:
+                spotifyCommand { try await $0.resume() }
+                startSpotifyPolling()
             }
             isPlaying = true
             lastError = nil
@@ -87,7 +98,8 @@ final class Player: ObservableObject {
             live?.stop()
             live = nil
             engine.endLive()
-        case .spotify: break
+        case .spotify:
+            spotifyCommand { try await $0.pause() }
         }
         isPlaying = false
         refresh()
@@ -116,7 +128,11 @@ final class Player: ObservableObject {
         case .stream:
             stream.seek(to: seconds)
             position = seconds
-        case .live, .spotify:
+        case .spotify:
+            position = seconds
+            lastSpotifyProgress = seconds
+            spotifyCommand { try await $0.seek(to: seconds) }
+        case .live:
             return
         }
         refresh()
@@ -134,6 +150,11 @@ final class Player: ObservableObject {
     // MARK: Inside
 
     private func stopOutputs() {
+        if output == .spotify {
+            stopSpotifyPolling()
+            // Another song is starting: Spotify stops, unless the next one is Spotify's too (that replaces it anyway).
+            if current?.source != .spotify, isPlaying { spotifyCommand { try await $0.pause() } }
+        }
         handoff?.cancel()
         handoff = nil
         live?.stop()
@@ -190,7 +211,7 @@ final class Player: ObservableObject {
                         }
                     }
                 case .spotify:
-                    fail("Spotify isn't connected yet.")
+                    startSpotify(playing: playing)
                 }
             } catch {
                 guard generation == loadGeneration else { return }
@@ -312,9 +333,111 @@ final class Player: ObservableObject {
             position = stream.currentTime
             if stream.duration > 0 { duration = stream.duration }
         case .live: position = engine.liveTime
-        case .spotify: break
+        // Between Spotify's answers the clock runs on by itself.
+        case .spotify: if isPlaying && duration > 0 { position = min(duration, position + 0.25) }
         }
         updateNowPlaying()
+    }
+
+    // MARK: Spotify
+
+    private func startSpotify(playing: Bool) {
+        output = .spotify
+        lastSpotifyProgress = 0
+        // Spotify plays its own sound; Vesper's session steps aside so it isn't cut off.
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        guard playing else {
+            isPlaying = false
+            refresh()
+            return
+        }
+        guard let spotify, spotify.isSignedIn else {
+            fail("Connect Spotify first: Home › Spotify.")
+            return
+        }
+        let run = upcomingSpotifyRun()
+        spotifyRun = run
+        isLoading = true
+        let generation = loadGeneration
+        Task {
+            do {
+                try await spotify.play(uris: run)
+                guard generation == loadGeneration else { return }
+                isLoading = false
+                isPlaying = true
+                lastError = nil
+                startSpotifyPolling()
+                refresh()
+            } catch {
+                guard generation == loadGeneration else { return }
+                fail(error.localizedDescription)
+            }
+        }
+    }
+
+    /// This Spotify song and the Spotify songs right after it in the queue, up to the next song from elsewhere.
+    func upcomingSpotifyRun() -> [String] {
+        guard let i = queue.index else { return [] }
+        var uris: [String] = []
+        for track in queue.order[i...] {
+            guard track.source == .spotify, let uri = track.remoteID else { break }
+            uris.append(uri)
+            if uris.count == 100 { break }
+        }
+        return uris
+    }
+
+    private func spotifyCommand(_ command: @escaping (SpotifyStore) async throws -> Void) {
+        guard let spotify else { return }
+        Task {
+            do {
+                try await command(spotify)
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    private func startSpotifyPolling() {
+        spotifyTimer?.invalidate()
+        spotifyTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.pollSpotify() }
+        }
+    }
+
+    private func stopSpotifyPolling() {
+        spotifyTimer?.invalidate()
+        spotifyTimer = nil
+    }
+
+    /// Keeps Vesper in step with Spotify: its clock, play/pause, which song of the run it reached, and when it ends.
+    private func pollSpotify() async {
+        guard output == .spotify, let spotify, !polling else { return }
+        polling = true
+        defer { polling = false }
+        let generation = loadGeneration
+        guard let state = try? await spotify.state(), generation == loadGeneration, output == .spotify else { return }
+        let onOurSong = state.uri == current?.remoteID
+        if let uri = state.uri, !onOurSong, spotifyRun.contains(uri), let i = queue.index,
+           let at = queue.order[i...].firstIndex(where: { $0.remoteID == uri }) {
+            // Spotify moved on to a later song of the run by itself: follow it in the queue.
+            _ = queue.jump(to: at)
+            if let track = current { library.markPlayed(track) }
+            duration = state.duration ?? current?.duration ?? 0
+            lastSpotifyProgress = 0
+        } else if !onOurSong || (!state.isPlaying && state.progress < 1) {
+            // The run's last song finished: Spotify stopped, or went on to something of its own.
+            let wasNearEnd = duration > 0 && lastSpotifyProgress >= duration - 4
+            if wasNearEnd {
+                lastSpotifyProgress = 0
+                songEnded()
+                return
+            }
+        }
+        position = state.progress
+        isPlaying = state.isPlaying
+        if let d = state.duration, d > 0 { duration = d }
+        lastSpotifyProgress = state.progress
     }
 
     // MARK: Audio session

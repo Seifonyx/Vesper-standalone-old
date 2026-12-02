@@ -62,9 +62,10 @@ struct HomeView: View {
 }
 
 struct LibraryView: View {
-    enum Kind: String, CaseIterable { case songs = "Songs", albums = "Albums", artists = "Artists" }
+    enum Kind: String, CaseIterable { case songs = "Songs", albums = "Albums", artists = "Artists", spotify = "Spotify" }
 
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var spotify: SpotifyStore
     @EnvironmentObject private var player: Player
     @State private var kind: Kind = .songs
     @State private var picking = false
@@ -72,11 +73,13 @@ struct LibraryView: View {
     var body: some View {
         Screen(title: "Library") {
             HStack(spacing: 8) {
-                ForEach(Kind.allCases, id: \.self) { k in
+                ForEach(Kind.allCases.filter { $0 != .spotify || spotify.isSignedIn }, id: \.self) { k in
                     Chip(title: k.rawValue, selected: k == kind) { kind = k }
                 }
             }
-            if library.tracks.isEmpty {
+            if kind == .spotify {
+                SpotifyLists()
+            } else if library.tracks.isEmpty {
                 VStack(spacing: 16) {
                     EmptyState(symbol: "square.and.arrow.down", title: "Your library is empty",
                                message: "Add songs from the Files app, or put them in On My iPhone › Vesper › Music.")
@@ -94,6 +97,7 @@ struct LibraryView: View {
                 case .songs: songs
                 case .albums: albums
                 case .artists: artists
+                case .spotify: EmptyView()
                 }
             }
         }
@@ -114,6 +118,8 @@ struct LibraryView: View {
         }
         .navigationDestination(for: Album.self) { AlbumView(album: $0) }
         .navigationDestination(for: Artist.self) { ArtistView(artist: $0) }
+        .sourceDestinations()
+        .task { if spotify.isSignedIn && spotify.userName == nil { try? await spotify.loadLibrary() } }
     }
 
     private var songs: some View {
@@ -246,8 +252,10 @@ struct SearchView: View {
     @EnvironmentObject private var servers: ServerStore
     @EnvironmentObject private var radio: RadioStore
     @EnvironmentObject private var podcasts: PodcastStore
+    @EnvironmentObject private var spotify: SpotifyStore
     @State private var text = ""
     @State private var serverResults: [String: [Track]] = [:]
+    @State private var spotifyResults: [Track] = []
     @State private var stations: [Station] = []
     @State private var shows: [Podcast] = []
     @State private var searching = false
@@ -270,6 +278,10 @@ struct SearchView: View {
                         TrackList(tracks: list)
                     }
                 }
+                if !spotifyResults.isEmpty {
+                    SectionTitle(text: "Spotify")
+                    TrackList(tracks: spotifyResults)
+                }
                 if !stations.isEmpty {
                     SectionTitle(text: "Radio")
                     TrackList(tracks: Array(stations.prefix(6)).map(\.track)) { _ in "Live radio" }
@@ -284,7 +296,7 @@ struct SearchView: View {
                 }
                 if searching {
                     ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20)
-                } else if found.isEmpty && serverResults.values.allSatisfy(\.isEmpty) && stations.isEmpty && shows.isEmpty {
+                } else if found.isEmpty && serverResults.values.allSatisfy(\.isEmpty) && stations.isEmpty && shows.isEmpty && spotifyResults.isEmpty {
                     EmptyState(symbol: "questionmark", title: "No matches", message: "Nothing matches “\(query)”.")
                 }
             }
@@ -298,6 +310,7 @@ struct SearchView: View {
         serverResults = [:]
         stations = []
         shows = []
+        spotifyResults = []
         guard !query.isEmpty else { searching = false; return }
         try? await Task.sleep(nanoseconds: 450_000_000)
         guard !Task.isCancelled else { return }
@@ -310,6 +323,13 @@ struct SearchView: View {
                     let list = (try? await client.search(query)) ?? []
                     guard !Task.isCancelled else { return }
                     serverResults[client.account.id] = list
+                }
+            }
+            if spotify.isSignedIn {
+                group.addTask { @MainActor in
+                    let list = (try? await spotify.search(query)) ?? []
+                    guard !Task.isCancelled else { return }
+                    spotifyResults = list
                 }
             }
             group.addTask { @MainActor in

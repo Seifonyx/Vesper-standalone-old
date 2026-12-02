@@ -69,4 +69,19 @@ final class SourcesUITests: XCTestCase {
         sleep(3)
         shot("search")
     }
+
+    func testSpotifyExplainsHowToConnect() {
+        let app = XCUIApplication()
+        app.launchEnvironment["VESPER_DEMO"] = "1"
+        app.launch()
+        let tile = app.buttons["source-spotify"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 15), "Spotify is on Home")
+        if !tile.isHittable { app.buttons["source-radio"].swipeLeft() }
+        tile.tap()
+        XCTAssertTrue(app.navigationBars["Spotify"].waitForExistence(timeout: 5), "the Spotify screen opens")
+        XCTAssertTrue(app.staticTexts["vesper://spotify-callback"].exists, "it shows the address to register")
+        XCTAssertTrue(app.textFields["spotify-client-id"].exists, "it asks for the Client ID")
+        XCTAssertFalse(app.buttons["spotify-connect"].isEnabled, "Connect waits for the Client ID")
+        shot("spotify-setup")
+    }
 }

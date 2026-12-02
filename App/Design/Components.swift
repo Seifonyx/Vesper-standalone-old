@@ -86,7 +86,8 @@ struct TrackRow: View {
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(isCurrent ? Theme.sky : Theme.text)
                     .lineLimit(1)
-                Text(subtitle ?? "\(track.artist) · \(track.album)")
+                // Spotify songs say so: they play in the Spotify app, without the Lab's effects.
+                Text((track.source == .spotify ? "Spotify · " : "") + (subtitle ?? "\(track.artist) · \(track.album)"))
                     .font(Theme.caption)
                     .foregroundStyle(Theme.secondary)
                     .lineLimit(1)

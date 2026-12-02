@@ -8,6 +8,7 @@ enum SourceRoute: Hashable {
     case radio
     case podcasts
     case downloads
+    case spotify
 }
 
 struct ServerAlbumRoute: Hashable {
@@ -33,8 +34,10 @@ extension View {
             case .radio: RadioView()
             case .podcasts: PodcastsView()
             case .downloads: DownloadsView()
+            case .spotify: SpotifyView()
             }
         }
+        .navigationDestination(for: SpotifyList.self) { SpotifyListView(list: $0) }
         .navigationDestination(for: ServerAlbumRoute.self) { ServerAlbumView(route: $0) }
         .navigationDestination(for: Podcast.self) { PodcastView(podcast: $0) }
     }
@@ -52,6 +55,7 @@ struct SourcesRow: View {
             HStack(spacing: 10) {
                 tile("Radio", "dot.radiowaves.left.and.right", .radio, id: "source-radio")
                 tile("Podcasts", "mic.fill", .podcasts, id: "source-podcasts")
+                tile("Spotify", "music.note.list", .spotify, id: "source-spotify")
                 ForEach(servers.accounts) { a in
                     tile(a.name, "server.rack", .server(a.id), id: "source-server")
                 }
