@@ -147,37 +147,46 @@ final class StreamDecoder {
         self.converter = converter
     }
 
+    /// The decoder takes one packet each time it asks for input (handing it several loses all but the first), so
+    /// each packet goes in as a buffer of its own, until the decoder has had them all.
     private func packets(_ bytes: UInt32, _ count: UInt32, _ data: UnsafeRawPointer,
                          _ descriptions: UnsafeMutablePointer<AudioStreamPacketDescription>?) {
         guard let converter, let inputFormat, let outputFormat, count > 0, let descriptions else { return }
-        var largest = 0
-        for i in 0..<Int(count) { largest = max(largest, Int(descriptions[i].mDataByteSize)) }
-        let compressed = AVAudioCompressedBuffer(format: inputFormat, packetCapacity: AVAudioPacketCount(count), maximumPacketSize: max(1, largest))
-        memcpy(compressed.data, data, Int(bytes))
-        compressed.byteLength = bytes
-        compressed.packetCount = AVAudioPacketCount(count)
-        if let out = compressed.packetDescriptions {
-            for i in 0..<Int(count) { out[i] = descriptions[i] }
+        var pending: [AVAudioCompressedBuffer] = []
+        pending.reserveCapacity(Int(count))
+        for i in 0..<Int(count) {
+            let d = descriptions[i]
+            let size = Int(d.mDataByteSize)
+            guard size > 0, Int(d.mStartOffset) + size <= Int(bytes) else { continue }
+            let one = AVAudioCompressedBuffer(format: inputFormat, packetCapacity: 1, maximumPacketSize: size)
+            memcpy(one.data, data.advanced(by: Int(d.mStartOffset)), size)
+            one.byteLength = UInt32(size)
+            one.packetCount = 1
+            one.packetDescriptions?.pointee = AudioStreamPacketDescription(mStartOffset: 0,
+                                                                           mVariableFramesInPacket: d.mVariableFramesInPacket,
+                                                                           mDataByteSize: d.mDataByteSize)
+            pending.append(one)
         }
         let framesPerPacket = max(1, Int(inputFormat.streamDescription.pointee.mFramesPerPacket))
         let ratio = outputFormat.sampleRate / max(1, inputFormat.sampleRate)
-        let capacity = AVAudioFrameCount(Double(Int(count) * framesPerPacket) * max(1, ratio) * 2 + 4096)
-        var fed = false
-        while true {
+        let capacity = AVAudioFrameCount(Double(pending.count * framesPerPacket) * max(1, ratio) + 4096)
+        var next = 0
+        for _ in 0..<(pending.count + 4) {
             guard let pcm = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { return }
             var error: NSError?
             let status = converter.convert(to: pcm, error: &error) { _, inputStatus in
-                if fed {
+                guard next < pending.count else {
                     inputStatus.pointee = .noDataNow
                     return nil
                 }
-                fed = true
                 inputStatus.pointee = .haveData
-                return compressed
+                next += 1
+                return pending[next - 1]
             }
             if pcm.frameLength > 0 { onBuffer?(pcm) }
-            // A full buffer may mean more is waiting inside the converter.
-            guard status == .haveData, pcm.frameLength == pcm.frameCapacity else { return }
+            if status == .error || status == .endOfStream { return }
+            // Done once every packet is in and the decoder has nothing more to give.
+            if next >= pending.count && pcm.frameLength < pcm.frameCapacity { return }
         }
     }
 }
