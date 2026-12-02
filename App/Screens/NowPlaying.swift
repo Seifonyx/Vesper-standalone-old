@@ -42,9 +42,12 @@ struct MiniPlayerBar: View {
 /// The full player.
 struct NowPlayingView: View {
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var lab: AudioLab
+    @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @State private var scrubbing: TimeInterval?
     @State private var drift = false
+    @State private var showingLab = false
 
     var body: some View {
         ZStack {
@@ -192,12 +195,36 @@ struct NowPlayingView: View {
     }
 
     private var bottomRow: some View {
-        HStack {
-            if let error = player.lastError {
-                Text(error).font(Theme.caption).foregroundStyle(Theme.secondary).lineLimit(2)
+        VStack(spacing: 12) {
+            Button { showingLab = true } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "slider.horizontal.3").foregroundStyle(Theme.sky)
+                    Text(lab.summary).font(.system(size: 14, weight: .medium)).monospacedDigit()
+                }
+                .padding(.horizontal, 16).frame(height: 40)
+                .foregroundStyle(Theme.text)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.12)))
             }
-            Spacer()
-            RoutePicker().frame(width: 44, height: 44).accessibilityLabel("Play on another device")
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("effects-chip")
+            .accessibilityLabel("Audio Lab: \(lab.summary)")
+            HStack {
+                if let error = player.lastError {
+                    Text(error).font(Theme.caption).foregroundStyle(Theme.secondary).lineLimit(2)
+                }
+                Spacer()
+                RoutePicker().frame(width: 44, height: 44).accessibilityLabel("Play on another device")
+            }
+        }
+        .sheet(isPresented: $showingLab) {
+            NavigationStack {
+                LabView()
+                    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { showingLab = false } } }
+            }
+            .environmentObject(lab).environmentObject(player).environmentObject(library)
+            .presentationDetents([.large])
+            .presentationBackground(Theme.ground)
         }
     }
 }

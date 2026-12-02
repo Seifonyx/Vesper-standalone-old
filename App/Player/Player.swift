@@ -222,7 +222,10 @@ final class Player: ObservableObject {
         }
         info[MPMediaItemPropertyPlaybackDuration] = duration
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        // The Lock Screen's clock runs at the Lab's speed.
+        let rate = engine.effects.enabled ? Double(engine.effects.speed) : 1
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? rate : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = rate
         center.nowPlayingInfo = info
         center.playbackState = isPlaying ? .playing : .paused
     }

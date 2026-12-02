@@ -1,24 +1,58 @@
 import AVFoundation
 
-/// Plays one file at a time through Alcyone's own AVAudioEngine graph:
+/// Plays one file at a time through Alcyone's own AVAudioEngine graph, where the Audio Lab's effects live:
 ///
-///     player -> [effects, Phase 2] -> main mixer -> output
+///     player -> speed (TimePitch) -> EQ (10 bands + bass shelf) -> reverb -> spatial feed -> main mixer
+///                                                                                \-> 8D (HRTF) -/
 ///
-/// Everything the phone plays goes through here, which is what lets the Audio Lab change any song's sound.
+/// The 8D path is used only while the orbit is on: HRTF needs a mono source, which would fold a stereo song down.
+/// `offline` builds the same graph in manual rendering mode, so tests can render audio and measure it.
 final class PlaybackEngine {
     let engine = AVAudioEngine()
     let player = AVAudioPlayerNode()
+    let timePitch = AVAudioUnitTimePitch()
+    let eq = AVAudioUnitEQ(numberOfBands: 11)
+    let reverb = AVAudioUnitReverb()
+    let feed = AVAudioMixerNode()
+    let spatial = AVAudioEnvironmentNode()
 
     private(set) var file: AVAudioFile?
+    private(set) var effects = Effects.flat
     private var startFrame: AVAudioFramePosition = 0
     private var generation = 0
     private var connectedFormat: AVAudioFormat?
+    private var orbitOn = false
+    private var orbitTimer: DispatchSourceTimer?
+    private var orbitStart = Date()
+    let offline: Bool
 
     /// Called on the main queue when the song plays to its end (not when it is stopped or replaced).
     var onFinished: (() -> Void)?
 
-    init() {
-        engine.attach(player)
+    init(offline: Bool = false) {
+        self.offline = offline
+        for node in [player, timePitch, eq, reverb, feed, spatial] as [AVAudioNode] { engine.attach(node) }
+        for (i, band) in eq.bands.prefix(10).enumerated() {
+            band.filterType = .parametric
+            band.frequency = Effects.bandFrequencies[i]
+            band.bandwidth = 1
+            band.gain = 0
+            band.bypass = false
+        }
+        let shelf = eq.bands[10]
+        shelf.filterType = .lowShelf
+        shelf.frequency = 110
+        shelf.gain = 0
+        shelf.bypass = false
+        reverb.loadFactoryPreset(.largeHall)
+        reverb.wetDryMix = 0
+        spatial.listenerPosition = AVAudio3DPoint(x: 0, y: 0, z: 0)
+    }
+
+    /// Offline mode: renders on demand at `rate`, stereo. Call before `load`.
+    func enableOfflineRendering(rate: Double = 44_100) throws {
+        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
     }
 
     var duration: TimeInterval {
@@ -28,7 +62,7 @@ final class PlaybackEngine {
 
     var isPlaying: Bool { player.isPlaying }
 
-    /// Where the song is, in seconds.
+    /// Where the song is, in seconds of the song (not of the clock: at 0.5× it moves half as fast).
     var currentTime: TimeInterval {
         guard let file else { return 0 }
         let rate = file.processingFormat.sampleRate
@@ -39,6 +73,8 @@ final class PlaybackEngine {
         return min(max(0, Double(frame) / rate), duration)
     }
 
+    // MARK: Songs
+
     /// Opens a song, ready to play from its start. Throws if the file cannot be read.
     func load(_ url: URL) throws {
         let newFile = try AVAudioFile(forReading: url)
@@ -47,16 +83,37 @@ final class PlaybackEngine {
         startFrame = 0
         let format = newFile.processingFormat
         if connectedFormat != format {
-            engine.disconnectNodeOutput(player)
-            connect(format: format)
             connectedFormat = format
+            connect(format: format)
         }
         schedule(from: 0)
     }
 
-    /// The player's way out, made once per audio format. Phase 2 puts the effects chain here.
-    func connect(format: AVAudioFormat) {
-        engine.connect(player, to: engine.mainMixerNode, format: format)
+    private func connect(format: AVAudioFormat) {
+        for node in [player, timePitch, eq, reverb, feed, spatial] as [AVAudioNode] { engine.disconnectNodeOutput(node) }
+        engine.connect(player, to: timePitch, format: format)
+        engine.connect(timePitch, to: eq, format: format)
+        engine.connect(eq, to: reverb, format: format)
+        engine.connect(reverb, to: feed, format: format)
+        connectFeed()
+    }
+
+    /// The feed straight to the mixer, or through the 8D node while the orbit is on.
+    private func connectFeed() {
+        engine.disconnectNodeOutput(feed)
+        engine.disconnectNodeOutput(spatial)
+        let rate = connectedFormat?.sampleRate ?? engine.mainMixerNode.outputFormat(forBus: 0).sampleRate
+        if orbitOn {
+            let mono = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+            engine.connect(feed, to: spatial, format: mono)
+            engine.connect(spatial, to: engine.mainMixerNode, format: nil)
+            feed.renderingAlgorithm = .HRTFHQ
+            feed.sourceMode = .pointSource
+            feed.reverbBlend = 0
+        } else {
+            let stereo = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+            engine.connect(feed, to: engine.mainMixerNode, format: stereo)
+        }
     }
 
     func play() throws {
@@ -65,15 +122,18 @@ final class PlaybackEngine {
             try engine.start()
         }
         player.play()
+        updateOrbitTimer()
     }
 
     func pause() {
         player.pause()
+        updateOrbitTimer()
     }
 
     func stop() {
         generation += 1
         player.stop()
+        updateOrbitTimer()
     }
 
     /// Moves to `seconds`, playing on from there if it was playing.
@@ -107,4 +167,89 @@ final class PlaybackEngine {
             }
         }
     }
+
+    // MARK: Effects
+
+    /// Sets every effect at once. Off (`enabled` false) leaves each unit bypassed, so the song is untouched.
+    func apply(_ new: Effects) {
+        effects = new
+        let on = new.enabled
+        for (i, band) in eq.bands.prefix(10).enumerated() {
+            band.gain = on ? min(max(new.eq[safe: i] ?? 0, Effects.gainRange.lowerBound), Effects.gainRange.upperBound) : 0
+        }
+        eq.bands[10].gain = on ? min(max(new.bass, 0), 12) : 0
+        eq.bypass = !on || (new.eq.allSatisfy { $0 == 0 } && new.bass == 0)
+
+        let speed = min(max(new.speed, Effects.speedRange.lowerBound), Effects.speedRange.upperBound)
+        timePitch.rate = on ? speed : 1
+        timePitch.pitch = on ? new.pitchCents : 0
+        timePitch.bypass = !on || (speed == 1 && new.pitchCents == 0)
+
+        reverb.loadFactoryPreset(new.space.preset)
+        reverb.wetDryMix = on ? min(max(new.reverb, 0), 100) : 0
+        reverb.bypass = !on || new.reverb == 0
+
+        let wantOrbit = on && new.orbit > 0
+        if wantOrbit != orbitOn {
+            orbitOn = wantOrbit
+            if connectedFormat != nil { connectFeed() }
+        }
+        updateOrbitTimer()
+    }
+
+    /// The 8D source's place on its circle round the listener, `seconds` into the orbit.
+    func placeOrbit(at seconds: Double) {
+        guard effects.orbit > 0 else { return }
+        let angle = 2 * Double.pi * seconds / Double(effects.orbit)
+        let radius = 2.0
+        feed.position = AVAudio3DPoint(x: Float(sin(angle) * radius), y: 0, z: Float(-cos(angle) * radius))
+    }
+
+    private func updateOrbitTimer() {
+        let run = orbitOn && player.isPlaying && !offline
+        if run, orbitTimer == nil {
+            let t = DispatchSource.makeTimerSource(queue: .main)
+            t.schedule(deadline: .now(), repeating: .milliseconds(33))
+            t.setEventHandler { [weak self] in
+                guard let self else { return }
+                self.placeOrbit(at: Date().timeIntervalSince(self.orbitStart))
+            }
+            t.resume()
+            orbitTimer = t
+        } else if !run, let t = orbitTimer {
+            t.cancel()
+            orbitTimer = nil
+        }
+    }
+
+    // MARK: Offline rendering (tests)
+
+    /// Renders `seconds` of output in offline mode, moving the 8D orbit with the rendered time.
+    func render(seconds: Double) throws -> AVAudioPCMBuffer {
+        let format = engine.manualRenderingFormat
+        let total = AVAudioFrameCount(seconds * format.sampleRate)
+        let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: total)!
+        let chunk = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: engine.manualRenderingMaximumFrameCount)!
+        var rendered: AVAudioFrameCount = 0
+        while rendered < total {
+            placeOrbit(at: Double(renderedFrames + AVAudioFramePosition(rendered)) / format.sampleRate)
+            let n = min(engine.manualRenderingMaximumFrameCount, total - rendered)
+            let status = try engine.renderOffline(n, to: chunk)
+            guard status == .success else { break }
+            for ch in 0..<Int(format.channelCount) {
+                memcpy(out.floatChannelData![ch] + Int(rendered), chunk.floatChannelData![ch], Int(chunk.frameLength) * MemoryLayout<Float>.size)
+            }
+            rendered += chunk.frameLength
+        }
+        out.frameLength = rendered
+        renderedFrames += AVAudioFramePosition(rendered)
+        return out
+    }
+
+    /// Frames rendered so far in offline mode, at the render rate: the orbit's clock there.
+    private var renderedFrames: AVAudioFramePosition = 0
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }

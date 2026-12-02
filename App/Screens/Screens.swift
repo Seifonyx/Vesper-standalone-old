@@ -252,12 +252,3 @@ struct SearchView: View {
         .searchable(text: $text, prompt: "Songs, albums, artists")
     }
 }
-
-struct LabView: View {
-    var body: some View {
-        Screen(title: "Audio Lab") {
-            EmptyState(symbol: "slider.horizontal.3", title: "Effects for every song",
-                       message: "Equalizer, reverb, speed, bass and 8D.")
-        }
-    }
-}
