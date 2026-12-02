@@ -1,6 +1,6 @@
 #!/bin/sh
 # Everything a Mac does for a push, in one go: the project is generated (XcodeGen, project.yml), the phone build (an
-# unsigned Alcyone.app, packaged into Alcyone.ipa by harness/package.sh) runs in the background while a simulator boots
+# unsigned Vesper.app, packaged into Vesper.ipa by harness/package.sh) runs in the background while a simulator boots
 # and the tests run on it: the unit tests (Tests/, the engine and the models) and the UI tests (UITests/, the real
 # screens, driven like a person would, with screenshots).
 #
@@ -22,7 +22,7 @@ rm -rf build/results/*
 
 xcodegen generate --quiet || { echo "::error::xcodegen failed"; exit 1; }
 
-( xcodebuild -project Alcyone.xcodeproj -scheme Alcyone -configuration Release -sdk iphoneos \
+( xcodebuild -project Vesper.xcodeproj -scheme Vesper -configuration Release -sdk iphoneos \
     -derivedDataPath build/device CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
     MARKETING_VERSION="$V" CURRENT_PROJECT_VERSION="$B" build ) > build/build.log 2>&1 &
 build=$!
@@ -31,7 +31,7 @@ echo "phone build started in the background (pid $build)"
 if [ "$TESTS" = yes ]; then
     SIM=$(sh "$HERE/sim.sh") || exit 1
     xcrun simctl bootstatus "$SIM" -b >/dev/null 2>&1
-    xcodebuild test -project Alcyone.xcodeproj -scheme Alcyone -destination "id=$SIM" \
+    xcodebuild test -project Vesper.xcodeproj -scheme Vesper -destination "id=$SIM" \
         -derivedDataPath build/sim -resultBundlePath build/results/tests.xcresult \
         MARKETING_VERSION="$V" CURRENT_PROJECT_VERSION="$B" > build/test.log 2>&1
     tested=$?

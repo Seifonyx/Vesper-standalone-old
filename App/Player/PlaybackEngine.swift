@@ -1,6 +1,6 @@
 import AVFoundation
 
-/// Plays one file at a time through Alcyone's own AVAudioEngine graph, where the Audio Lab's effects live:
+/// Plays one file at a time through Vesper's own AVAudioEngine graph, where the Audio Lab's effects live:
 ///
 ///     player -> speed (TimePitch) -> EQ (10 bands + bass shelf) -> reverb -> spatial feed -> main mixer
 ///                                                                                \-> 8D (HRTF) -/

@@ -1,6 +1,6 @@
 import AVFoundation
 import XCTest
-@testable import Alcyone
+@testable import Vesper
 
 /// Each Audio Lab effect really changes the sound: a test tone is rendered through the engine offline (no speaker,
 /// no clock) and the output is measured, with the effect and without it.

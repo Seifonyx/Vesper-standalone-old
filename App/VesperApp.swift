@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct AlcyoneApp: App {
+struct VesperApp: App {
     @StateObject private var library: LibraryStore
     @StateObject private var player: Player
     @StateObject private var lab: AudioLab
@@ -24,7 +24,7 @@ struct AlcyoneApp: App {
                 .tint(Theme.sky)
                 .task {
                     #if DEBUG
-                    if ProcessInfo.processInfo.environment["ALCYONE_DEMO"] == "1" {
+                    if ProcessInfo.processInfo.environment["VESPER_DEMO"] == "1" {
                         lab.choose(EffectsPreset.builtIns[0])
                         await DemoLibrary.fill(library)
                         return

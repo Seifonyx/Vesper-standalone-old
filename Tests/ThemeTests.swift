@@ -1,5 +1,5 @@
 import XCTest
-@testable import Alcyone
+@testable import Vesper
 
 /// The colours stay readable: text 4.5:1 on the ground, controls 3:1.
 final class ThemeTests: XCTestCase {

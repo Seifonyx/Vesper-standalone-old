@@ -16,7 +16,7 @@ final class PlaybackTests: XCTestCase {
 
     private func launchWithDemoSongs() -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchEnvironment["ALCYONE_DEMO"] = "1"
+        app.launchEnvironment["VESPER_DEMO"] = "1"
         app.launch()
         return app
     }

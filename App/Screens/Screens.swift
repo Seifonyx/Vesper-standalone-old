@@ -67,7 +67,7 @@ struct LibraryView: View {
             if library.tracks.isEmpty {
                 VStack(spacing: 16) {
                     EmptyState(symbol: "square.and.arrow.down", title: "Your library is empty",
-                               message: "Add songs from the Files app, or put them in On My iPhone › Alcyone › Music.")
+                               message: "Add songs from the Files app, or put them in On My iPhone › Vesper › Music.")
                     Button { picking = true } label: {
                         Text("Add songs").font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(Theme.groundRGB.color)

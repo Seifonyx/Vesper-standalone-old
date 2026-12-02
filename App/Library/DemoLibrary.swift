@@ -2,7 +2,7 @@
 import AVFoundation
 
 /// Test builds only: a few made-up songs (plain tones), so the UI tests have music to play.
-/// Launch with ALCYONE_DEMO=1. The names are placeholders.
+/// Launch with VESPER_DEMO=1. The names are placeholders.
 enum DemoLibrary {
     static let songs: [(file: String, hz: Double, seconds: Double)] = [
         ("Marlow Vey - Afterglow Avenue.caf", 220, 40),

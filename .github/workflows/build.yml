@@ -130,8 +130,8 @@ jobs:
 
       - uses: actions/upload-artifact@v5
         with:
-          name: Alcyone-ipa
-          path: Alcyone.ipa
+          name: Vesper-ipa
+          path: Vesper.ipa
           retention-days: 3
           if-no-files-found: error
 

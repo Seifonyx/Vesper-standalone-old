@@ -1,6 +1,6 @@
 import AVFoundation
 import XCTest
-@testable import Alcyone
+@testable import Vesper
 
 /// The library reads real files, and the engine really plays them: time moves, seeks land, the end is noticed.
 @MainActor

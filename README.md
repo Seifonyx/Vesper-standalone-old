@@ -1,4 +1,4 @@
-# Alcyone
+# Vesper
 
 A music player for iPhone that plays your own music, your servers, radio and podcasts through its own sound engine
 (equalizer, reverb, speed, bass, 8D), and shows your Spotify library next to it. Named after the brightest star of the
@@ -6,7 +6,7 @@ Pleiades, in Taurus: it grew out of [TaurusX](https://github.com/Seifonyx/Taurus
 
 ## Install
 
-Each build is an IPA on the [releases page](https://github.com/Seifonyx/Alcyone/releases). Install it with
+Each build is an IPA on the [releases page](https://github.com/Seifonyx/Vesper/releases). Install it with
 LiveContainer, SideStore or AltStore. Pre-releases are test builds; a full release is one confirmed on a phone.
 
 ## How it is built
@@ -18,4 +18,4 @@ LiveContainer, SideStore or AltStore. Pre-releases are test builds; a full relea
 - The keeper (`harness/keeper.sh`, `.github/workflows/keeper.yml`) keeps a Mac so pushes are built at once.
 - On `main`, a new `version.txt` becomes a pre-release with `whats-new.md`'s notes for it. It is made a full release
   only after it is confirmed on a phone:
-  `gh release edit v<version> -R Seifonyx/Alcyone --prerelease=false --latest`
+  `gh release edit v<version> -R Seifonyx/Vesper --prerelease=false --latest`

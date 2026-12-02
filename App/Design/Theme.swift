@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Alcyone's look: neutral graphite with dark navy as its one colour (the approved mockups, 2 December 2026).
+/// Vesper's look: neutral graphite with dark navy as its one colour (the approved mockups, 2 December 2026).
 /// Colours are kept as plain RGB so the tests can check their contrast.
 struct RGB: Equatable {
     let r: Double, g: Double, b: Double

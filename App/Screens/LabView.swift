@@ -60,7 +60,7 @@ struct LabView: View {
             .opacity(lab.effects.enabled ? 1 : 0.4)
             .disabled(!lab.effects.enabled)
 
-            Text("Works on everything Alcyone plays: your files now, and your servers, radio and podcasts when they arrive.")
+            Text("Works on everything Vesper plays: your files now, and your servers, radio and podcasts when they arrive.")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.secondary)
         }

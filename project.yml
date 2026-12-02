@@ -1,8 +1,8 @@
 # The Xcode project is generated from this file (XcodeGen: `xcodegen generate`), so it never has merge conflicts and
 # is never committed. harness/ci.sh generates it on the Mac.
-name: Alcyone
+name: Vesper
 options:
-  bundleIdPrefix: app.alcyone
+  bundleIdPrefix: app.vesper
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
@@ -14,7 +14,7 @@ settings:
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
 targets:
-  Alcyone:
+  Vesper:
     type: application
     platform: iOS
     sources:
@@ -22,7 +22,7 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: Alcyone
+        CFBundleDisplayName: Vesper
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
@@ -34,38 +34,38 @@ targets:
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.alcyone.player
+        PRODUCT_BUNDLE_IDENTIFIER: app.vesper.player
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
-  AlcyoneTests:
+  VesperTests:
     type: bundle.unit-test
     platform: iOS
     sources: [Tests]
     dependencies:
-      - target: Alcyone
+      - target: Vesper
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: app.alcyone.tests
-  AlcyoneUITests:
+        PRODUCT_BUNDLE_IDENTIFIER: app.vesper.tests
+  VesperUITests:
     type: bundle.ui-testing
     platform: iOS
     sources: [UITests]
     dependencies:
-      - target: Alcyone
+      - target: Vesper
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: app.alcyone.uitests
-        TEST_TARGET_NAME: Alcyone
+        PRODUCT_BUNDLE_IDENTIFIER: app.vesper.uitests
+        TEST_TARGET_NAME: Vesper
 schemes:
-  Alcyone:
+  Vesper:
     build:
       targets:
-        Alcyone: all
+        Vesper: all
     test:
       config: Debug
       gatherCoverageData: false
       targets:
-        - AlcyoneTests
-        - AlcyoneUITests
+        - VesperTests
+        - VesperUITests

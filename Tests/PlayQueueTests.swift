@@ -1,5 +1,5 @@
 import XCTest
-@testable import Alcyone
+@testable import Vesper
 
 /// What plays next, in every mode.
 final class PlayQueueTests: XCTestCase {
