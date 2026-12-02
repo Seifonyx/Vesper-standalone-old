@@ -14,7 +14,10 @@ enum AppTab: String, CaseIterable, Hashable {
 }
 
 struct RootView: View {
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var library: LibraryStore
     @State private var tab: AppTab = .home
+    @State private var showingPlayer = false
 
     var body: some View {
         TabView(selection: $tab) {
@@ -26,6 +29,10 @@ struct RootView: View {
                 .tag(item)
             }
         }
+        .modifier(MiniPlayerPlacement(show: player.current != nil, open: { showingPlayer = true }))
+        .fullScreenCover(isPresented: $showingPlayer) {
+            NowPlayingView().environmentObject(player).environmentObject(library)
+        }
     }
 
     @ViewBuilder private func screen(_ item: AppTab) -> some View {
@@ -34,6 +41,31 @@ struct RootView: View {
         case .library: LibraryView()
         case .search: SearchView()
         case .lab: LabView()
+        }
+    }
+}
+
+/// The mini player: on iOS 26 in the glass bar above the tabs (the system's own place for it), before that just above
+/// the tab bar.
+struct MiniPlayerPlacement: ViewModifier {
+    let show: Bool
+    let open: () -> Void
+
+    func body(content: Content) -> some View {
+        if show {
+            if #available(iOS 26.0, *) {
+                content.tabViewBottomAccessory { MiniPlayerBar(open: open) }
+            } else {
+                content.safeAreaInset(edge: .bottom) {
+                    MiniPlayerBar(open: open)
+                        .frame(height: 60)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 56)
+                }
+            }
+        } else {
+            content
         }
     }
 }
