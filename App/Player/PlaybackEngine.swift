@@ -198,12 +198,20 @@ final class PlaybackEngine {
     }
 
     /// The 8D source's place on its circle round the listener, `seconds` into the orbit.
+    ///
+    /// HRTF alone moves low and middle sounds only a few dB between the ears (heads barely shadow long waves), which is
+    /// too faint to hear as 8D. So the 3D position is paired with a pan that follows it round: front and back stay
+    /// centred, the sides go fully into one ear.
     func placeOrbit(at seconds: Double) {
         guard effects.orbit > 0 else { return }
         let angle = 2 * Double.pi * seconds / Double(effects.orbit)
         let radius = 2.0
         feed.position = AVAudio3DPoint(x: Float(sin(angle) * radius), y: 0, z: Float(-cos(angle) * radius))
+        spatial.pan = Float(sin(angle)) * Self.orbitPanDepth
     }
+
+    /// How far the 8D pan reaches at the sides (1 is one ear only).
+    static let orbitPanDepth: Float = 0.75
 
     private func updateOrbitTimer() {
         let run = orbitOn && player.isPlaying && !offline

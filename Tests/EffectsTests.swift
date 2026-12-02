@@ -121,8 +121,9 @@ final class EffectsTests: XCTestCase {
         }
         let most = balances.max() ?? 0, least = balances.min() ?? 0
         print("[harness] 8D left/right balance over one turn: \(String(format: "%+.1f", least)) to \(String(format: "%+.1f", most)) dB")
-        XCTAssertGreaterThan(most, 3, "the sound goes to the left ear")
-        XCTAssertLessThan(least, -3, "and to the right ear")
+        // A clear swing, well past the few dB HRTF alone gives a 500 Hz tone.
+        XCTAssertGreaterThan(most, 8, "the sound goes to the left ear")
+        XCTAssertLessThan(least, -8, "and to the right ear")
     }
 
     func testEffectsOffLeavesTheSongUntouched() throws {
