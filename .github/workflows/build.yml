@@ -1,0 +1,140 @@
+name: Build and test
+
+# Every push to main or test/** is built and tested on a Mac (harness/ci.sh): the unit tests and the UI tests on an
+# iOS 26 simulator, and the phone build. On main a new version.txt is then published as a pre-release (harness/publish.sh),
+# made a full release only once it is confirmed on a phone. Usually the keeper (keeper.yml) does all this on the Mac it
+# keeps, and this run only routes the push to it.
+on:
+  push:
+    branches: [main, 'test/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# A run on a test branch that a newer commit has replaced is cancelled; never one on main.
+concurrency:
+  group: ${{ startsWith(github.ref, 'refs/heads/test/') && format('test-{0}', github.ref) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/test/') }}
+
+jobs:
+  # On Linux, which starts at once: is a keeper in its loop on a Mac of its own? Then this push is the keeper's and the
+  # Mac job below is left out (the keeper looks for runs whose "ci" was skipped). With none in its loop or waiting for a
+  # Mac, one is started and this push left to it.
+  route:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    outputs:
+      mac: ${{ steps.r.outputs.mac }}
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OFF: ${{ vars.KEEPER_OFF }}
+        run: |
+          mac=yes
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$OFF" != yes ]; then
+            for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/keeper.yml/runs?status=in_progress&per_page=10" --jq '.workflow_runs[].id' 2>/dev/null); do
+              n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+                --jq '[.jobs[] | select(.name=="keeper" and .status=="in_progress" and ((now - (.started_at | fromdateiso8601)) < 19200))] | length' 2>/dev/null)
+              [ "${n:-0}" -gt 0 ] && { mac=no; echo "keeper run $id has this push"; }
+            done
+            if [ $mac = yes ]; then
+              waiting=0
+              for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/keeper.yml/runs?per_page=10" --jq '.workflow_runs[] | select(.status != "completed") | .id' 2>/dev/null); do
+                s=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --jq '[.jobs[] | select(.name=="keeper") | .status] | first // "none"' 2>/dev/null)
+                case $s in queued|waiting|pending|none) waiting=$((waiting + 1)) ;; esac
+              done
+              if [ "$waiting" -gt 0 ]; then
+                mac=no; echo "a keeper waiting for a Mac takes this push"
+              elif gh workflow run keeper.yml -R "$GITHUB_REPOSITORY" --ref main; then
+                mac=no; echo "no keeper: started one, which takes this push"
+              else
+                echo "no keeper, and none could be started: the Mac job here"
+              fi
+            fi
+          fi
+          echo "Mac job here: $mac"
+          echo "mac=$mac" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: route
+    if: needs.route.outputs.mac == 'yes'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+      checks: read
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Tested already?
+        id: look
+        env:
+          QUICK: ${{ github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[quick]') }}
+        run: |
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&status=success&per_page=50" --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and .name == \"$GITHUB_WORKFLOW\") | .id")
+          passed=0
+          for id in $ids; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" --jq '.artifacts[].name' | grep -qx tests-passed; then passed=$id; break; fi
+          done
+          k=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=keeper%20tests" --jq '[.check_runs[] | select(.conclusion=="success")] | length' 2>/dev/null)
+          [ "${k:-0}" -gt 0 ] && [ "$passed" = 0 ] && passed=keeper
+          echo "tested and passed in run: ${passed}; quick release: $QUICK"
+          if [ "$passed" != 0 ] || [ "$QUICK" = true ]; then echo "tests=no" >> "$GITHUB_OUTPUT"; else echo "tests=yes" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Check for an iOS 26+ SDK
+        run: |
+          xcodebuild -version
+          v=$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)
+          [ "$v" -ge 26 ] || { echo "::error::needs the iOS 26 SDK, got $v"; exit 1; }
+
+      - name: Install tools
+        run: brew install xcodegen
+
+      - name: Build and test
+        run: sh harness/ci.sh ${{ steps.look.outputs.tests }}
+
+      - name: Mark the commit tested
+        if: success() && steps.look.outputs.tests == 'yes'
+        run: echo "$GITHUB_SHA" > tests-passed.txt
+
+      - uses: actions/upload-artifact@v5
+        if: success() && steps.look.outputs.tests == 'yes'
+        with:
+          name: tests-passed
+          path: tests-passed.txt
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v5
+        if: always() && steps.look.outputs.tests == 'yes'
+        with:
+          name: test-results
+          path: build/results
+          retention-days: 7
+
+      - name: Package
+        run: sh harness/package.sh
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Alcyone-ipa
+          path: Alcyone.ipa
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Publish the pre-release
+        if: success() && github.ref == 'refs/heads/main'
+        run: sh harness/publish.sh "$GITHUB_SHA"

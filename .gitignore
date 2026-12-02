@@ -1,0 +1,6 @@
+Alcyone.xcodeproj/
+build/
+Alcyone.ipa
+DerivedData/
+.DS_Store
+App/Info.plist
