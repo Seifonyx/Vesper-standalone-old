@@ -35,18 +35,27 @@ if [ "$TESTS" = yes ]; then
         -derivedDataPath build/sim -resultBundlePath build/results/tests.xcresult \
         MARKETING_VERSION="$V" CURRENT_PROJECT_VERSION="$B" > build/test.log 2>&1
     tested=$?
-    sh "$HERE/report.sh" build/test.log build/results/tests.xcresult || status=1
+    sh "$HERE/report.sh" build/test.log build/results/tests.xcresult > build/report.txt 2>&1 || status=1
+    cat build/report.txt
     [ $tested -eq 0 ] || status=1
 fi
 
 wait $build
 built=$?
-echo "::group::phone build log"
-tail -200 build/build.log
-echo "::endgroup::"
 if [ $built -ne 0 ]; then
+    echo "::group::phone build log"
+    tail -150 build/build.log
+    echo "::endgroup::"
     grep -E "error:" build/build.log | head -20
     echo "::error::the phone build failed"
     status=1
+else
+    echo "phone build: ok"
+fi
+# The keeper keeps only the end of this log, so what failed goes last, where it can't be cut off.
+if [ -f build/report.txt ] && grep -q "FAIL" build/report.txt; then
+    echo "--- what failed"
+    grep -E "FAIL|\[harness\]   |harnesses failed" build/report.txt | head -80
+    grep -E "error: |Test Case .* failed|Fatal error|crashed" build/test.log | head -40
 fi
 exit $status
