@@ -17,6 +17,8 @@ struct RootView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var lab: AudioLab
+    @EnvironmentObject private var servers: ServerStore
+    @EnvironmentObject private var downloads: DownloadStore
     @State private var tab: AppTab = .home
     @State private var showingPlayer = false
 
@@ -32,7 +34,9 @@ struct RootView: View {
         }
         .modifier(MiniPlayerPlacement(show: player.current != nil, open: { showingPlayer = true }))
         .fullScreenCover(isPresented: $showingPlayer) {
-            NowPlayingView().environmentObject(player).environmentObject(library).environmentObject(lab)
+            NowPlayingView()
+                .environmentObject(player).environmentObject(library).environmentObject(lab)
+                .environmentObject(servers).environmentObject(downloads)
         }
     }
 

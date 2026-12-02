@@ -4,36 +4,46 @@ import UniformTypeIdentifiers
 struct HomeView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var podcasts: PodcastStore
 
     var body: some View {
         Screen(title: "Home") {
-            if library.tracks.isEmpty {
+            SourcesRow()
+            let recent = Array(library.recentlyPlayed.prefix(12))
+            if library.tracks.isEmpty && recent.isEmpty {
                 EmptyState(symbol: "music.note", title: "Nothing here yet",
-                           message: "Add songs in Library and what you play shows up here.")
-            } else {
-                let recent = Array(library.recentlyPlayed.prefix(12))
-                if !recent.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionTitle(text: "Jump back in")
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(alignment: .top, spacing: 14) {
-                                ForEach(Array(recent.enumerated()), id: \.element.id) { i, track in
-                                    Button { player.play(recent, startAt: i) } label: {
-                                        VStack(alignment: .leading, spacing: 8) {
-                                            ArtworkView(track: track, size: 148, radius: 14)
-                                            Text(track.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
-                                            Text(track.artist).font(Theme.caption).foregroundStyle(Theme.secondary).lineLimit(1)
-                                        }
-                                        .frame(width: 148, alignment: .leading)
+                           message: "Add songs in Library, tune in to a station, or add your music server. What you play shows up here.")
+            }
+            if !recent.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionTitle(text: "Jump back in")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 14) {
+                            ForEach(Array(recent.enumerated()), id: \.element.id) { i, track in
+                                Button { player.play(recent, startAt: i) } label: {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        ArtworkView(track: track, size: 148, radius: 14)
+                                        Text(track.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                                        Text(track.isLive ? "Radio" : track.artist).font(Theme.caption).foregroundStyle(Theme.secondary).lineLimit(1)
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("\(track.title) by \(track.artist)")
+                                    .frame(width: 148, alignment: .leading)
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(track.title) by \(track.artist)")
                             }
                         }
-                        .scrollClipDisabled()
                     }
+                    .scrollClipDisabled()
                 }
+            }
+            let episodes = Array(podcasts.latest.prefix(4).map(\.track))
+            if !episodes.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    SectionTitle(text: "New episodes").padding(.bottom, 6)
+                    TrackList(tracks: episodes) { $0.album }
+                }
+            }
+            if !library.tracks.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     SectionTitle(text: "Recently added").padding(.bottom, 6)
                     let added = Array(library.recentlyAdded.prefix(8))
@@ -46,6 +56,8 @@ struct HomeView: View {
                 }
             }
         }
+        .sourceDestinations()
+        .task { if podcasts.latest.isEmpty { await podcasts.refreshAll() } }
     }
 }
 
@@ -227,28 +239,89 @@ struct PlayButtons: View {
     }
 }
 
+/// One search across your library, your servers, radio stations and podcasts.
 struct SearchView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var servers: ServerStore
+    @EnvironmentObject private var radio: RadioStore
+    @EnvironmentObject private var podcasts: PodcastStore
     @State private var text = ""
+    @State private var serverResults: [String: [Track]] = [:]
+    @State private var stations: [Station] = []
+    @State private var shows: [Podcast] = []
+    @State private var searching = false
 
     var body: some View {
-        let found = library.search(text)
+        let query = text.trimmingCharacters(in: .whitespaces)
+        let found = library.search(query)
         Screen(title: "Search") {
-            if text.isEmpty {
-                EmptyState(symbol: "magnifyingglass", title: "Search your music",
-                           message: "Songs, albums and artists in your library.")
-            } else if found.isEmpty {
-                EmptyState(symbol: "questionmark", title: "No matches", message: "Nothing in your library matches “\(text)”.")
+            if query.isEmpty {
+                EmptyState(symbol: "magnifyingglass", title: "Search everything",
+                           message: "Your library, your servers, radio stations and podcasts.")
             } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(found.enumerated()), id: \.element.id) { i, track in
-                        Button { player.play(found, startAt: i) } label: { TrackRow(track: track, isCurrent: player.current?.id == track.id) }
-                            .buttonStyle(.plain)
+                if !found.isEmpty {
+                    SectionTitle(text: "Your library")
+                    TrackList(tracks: found)
+                }
+                ForEach(servers.accounts) { account in
+                    if let list = serverResults[account.id], !list.isEmpty {
+                        SectionTitle(text: account.name)
+                        TrackList(tracks: list)
                     }
+                }
+                if !stations.isEmpty {
+                    SectionTitle(text: "Radio")
+                    TrackList(tracks: Array(stations.prefix(6)).map(\.track)) { _ in "Live radio" }
+                }
+                if !shows.isEmpty {
+                    SectionTitle(text: "Podcasts")
+                    LazyVStack(spacing: 0) {
+                        ForEach(shows.prefix(6)) { p in
+                            NavigationLink(value: p) { PodcastRow(podcast: p) }.buttonStyle(.plain)
+                        }
+                    }
+                }
+                if searching {
+                    ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20)
+                } else if found.isEmpty && serverResults.values.allSatisfy(\.isEmpty) && stations.isEmpty && shows.isEmpty {
+                    EmptyState(symbol: "questionmark", title: "No matches", message: "Nothing matches “\(query)”.")
                 }
             }
         }
-        .searchable(text: $text, prompt: "Songs, albums, artists")
+        .searchable(text: $text, prompt: "Songs, artists, stations, podcasts")
+        .sourceDestinations()
+        .task(id: text) { await searchElsewhere(text.trimmingCharacters(in: .whitespaces)) }
+    }
+
+    private func searchElsewhere(_ query: String) async {
+        serverResults = [:]
+        stations = []
+        shows = []
+        guard !query.isEmpty else { searching = false; return }
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        guard !Task.isCancelled else { return }
+        searching = true
+        defer { if !Task.isCancelled { searching = false } }
+        let clients = servers.accounts.compactMap { servers.client(for: $0) }
+        await withTaskGroup(of: Void.self) { group in
+            for client in clients {
+                group.addTask { @MainActor in
+                    let list = (try? await client.search(query)) ?? []
+                    guard !Task.isCancelled else { return }
+                    serverResults[client.account.id] = list
+                }
+            }
+            group.addTask { @MainActor in
+                let list = (try? await radio.search(query)) ?? []
+                guard !Task.isCancelled else { return }
+                stations = list
+            }
+            group.addTask { @MainActor in
+                let list = (try? await podcasts.search(query)) ?? []
+                guard !Task.isCancelled else { return }
+                shows = list
+            }
+        }
     }
 }

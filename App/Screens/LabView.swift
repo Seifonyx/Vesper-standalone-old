@@ -60,14 +60,28 @@ struct LabView: View {
             .opacity(lab.effects.enabled ? 1 : 0.4)
             .disabled(!lab.effects.enabled)
 
-            Text("Works on everything Vesper plays: your files now, and your servers, radio and podcasts when they arrive.")
+            Text(reachNote)
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.secondary)
+                .accessibilityIdentifier("lab-note")
         }
         .alert("Save as preset", isPresented: $naming) {
             TextField("Name", text: $newName)
             Button("Save") { lab.saveCurrent(as: newName) }
             Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    /// Says plainly when the effects can't reach what is playing.
+    private var reachNote: String {
+        switch player.output {
+        case .stream:
+            player.current?.isLive == true
+                ? "This station streams in a format the Lab can't process, so effects are off for it."
+                : "Effects start in a moment, once this has finished downloading."
+        case .live: "Every effect works on this station except speed: live radio plays as it arrives."
+        case .spotify: "Spotify plays its own audio, so the Lab can't reach Spotify songs."
+        case .engine: "Works on everything Vesper plays: your files, servers, radio and podcasts."
         }
     }
 

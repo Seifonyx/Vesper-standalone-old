@@ -8,12 +8,15 @@ import UIKit
 final class LibraryStore: ObservableObject {
     @Published private(set) var tracks: [Track] = []
     @Published private(set) var recentIDs: [String] = []
+    /// Songs, stations and episodes played from elsewhere, so Home can show them again.
+    @Published private(set) var recentElsewhere: [Track] = []
     @Published private(set) var isImporting = false
 
     let musicFolder: URL
     private let indexURL: URL
     private let artworkFolder: URL
     private let recentURL: URL
+    private let elsewhereURL: URL
     private var artworkCache: [String: UIImage] = [:]
 
     static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "wav", "aif", "aiff", "caf", "flac", "alac", "mp4"]
@@ -25,6 +28,7 @@ final class LibraryStore: ObservableObject {
         musicFolder = base.appendingPathComponent("Music", isDirectory: true)
         indexURL = support.appendingPathComponent("library.json")
         recentURL = support.appendingPathComponent("recent.json")
+        elsewhereURL = support.appendingPathComponent("recent-elsewhere.json")
         artworkFolder = support.appendingPathComponent("Artwork", isDirectory: true)
         for folder in [musicFolder, artworkFolder, support] {
             try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -34,6 +38,9 @@ final class LibraryStore: ObservableObject {
         }
         if let data = try? Data(contentsOf: recentURL), let saved = try? JSONDecoder().decode([String].self, from: data) {
             recentIDs = saved
+        }
+        if let data = try? Data(contentsOf: elsewhereURL), let saved = try? JSONDecoder().decode([Track].self, from: data) {
+            recentElsewhere = saved
         }
     }
 
@@ -47,7 +54,9 @@ final class LibraryStore: ObservableObject {
 
     var recentlyAdded: [Track] { tracks.sorted { $0.addedAt > $1.addedAt } }
 
-    var recentlyPlayed: [Track] { recentIDs.compactMap(track(id:)) }
+    var recentlyPlayed: [Track] {
+        recentIDs.compactMap { id in track(id: id) ?? recentElsewhere.first { $0.id == id } }
+    }
 
     var albums: [Album] {
         Dictionary(grouping: tracks) { "\($0.album)\u{1F}\($0.artist)" }
@@ -136,6 +145,11 @@ final class LibraryStore: ObservableObject {
         recentIDs.insert(track.id, at: 0)
         if recentIDs.count > 30 { recentIDs.removeLast(recentIDs.count - 30) }
         try? JSONEncoder().encode(recentIDs).write(to: recentURL, options: .atomic)
+        if track.source != .file {
+            recentElsewhere.removeAll { $0.id == track.id || !recentIDs.contains($0.id) }
+            recentElsewhere.insert(track, at: 0)
+            try? JSONEncoder().encode(recentElsewhere).write(to: elsewhereURL, options: .atomic)
+        }
     }
 
     /// Empties the library (the demo library for tests starts from nothing).
@@ -148,6 +162,8 @@ final class LibraryStore: ObservableObject {
         try? fm.createDirectory(at: artworkFolder, withIntermediateDirectories: true)
         tracks = []
         recentIDs = []
+        recentElsewhere = []
+        try? fm.removeItem(at: elsewhereURL)
         artworkCache = [:]
         save()
         try? JSONEncoder().encode(recentIDs).write(to: recentURL, options: .atomic)

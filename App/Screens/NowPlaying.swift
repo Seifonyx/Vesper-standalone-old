@@ -99,7 +99,7 @@ struct NowPlayingView: View {
             .accessibilityLabel("Close player")
             Spacer()
             VStack(spacing: 2) {
-                Text("Your library").font(.system(size: 15, weight: .semibold))
+                Text(sourceName).font(.system(size: 15, weight: .semibold))
                 Text(player.current?.album ?? "").font(.system(size: 12)).foregroundStyle(Theme.secondary).lineLimit(1)
             }
             Spacer()
@@ -108,14 +108,23 @@ struct NowPlayingView: View {
         .foregroundStyle(Theme.text)
     }
 
+    private var sourceName: String {
+        guard let track = player.current else { return "" }
+        switch track.source {
+        case .file: return "Your library"
+        case .server: return ServerStore.shared?.account(track.accountID)?.name ?? "Server"
+        default: return track.source.label
+        }
+    }
+
     private var titles: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(player.current?.title ?? "")
+            Text(player.liveTitle ?? player.current?.title ?? "")
                 .font(.system(size: 26, weight: .bold))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
                 .accessibilityIdentifier("now-title")
-            Text(player.current?.artist ?? "")
+            Text(player.liveTitle != nil ? player.current?.title ?? "" : player.current?.artist ?? "")
                 .font(.system(size: 16))
                 .foregroundStyle(Theme.secondary)
                 .lineLimit(1)
@@ -125,7 +134,26 @@ struct NowPlayingView: View {
 
     private var shownPosition: TimeInterval { scrubbing ?? player.position }
 
-    private var scrubber: some View {
+    @ViewBuilder private var scrubber: some View {
+        if player.current?.isLive == true {
+            HStack(spacing: 10) {
+                Text("LIVE").font(.system(size: 12, weight: .bold)).tracking(0.5)
+                    .padding(.horizontal, 9).frame(height: 22)
+                    .background(Theme.navy, in: Capsule())
+                    .foregroundStyle(Theme.text)
+                Text(player.isPlaying ? "Listening for \(formatTime(player.position))" : "Paused")
+                    .font(.system(size: 13).monospacedDigit())
+                    .foregroundStyle(Theme.secondary)
+                    .accessibilityIdentifier("elapsed")
+                Spacer()
+            }
+            .frame(height: 64)
+        } else {
+            fileScrubber
+        }
+    }
+
+    private var fileScrubber: some View {
         VStack(spacing: 6) {
             WaveScrubber(fraction: player.duration > 0 ? shownPosition / player.duration : 0, seed: player.current?.id ?? "") { f, done in
                 let t = f * player.duration
@@ -168,8 +196,14 @@ struct NowPlayingView: View {
             .accessibilityLabel("Previous")
             Spacer()
             Button { player.togglePlay() } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 30))
+                ZStack {
+                    if player.isLoading {
+                        ProgressView().tint(Theme.groundRGB.color)
+                    } else {
+                        Image(systemName: player.isPlaying ? (player.isLive ? "stop.fill" : "pause.fill") : "play.fill")
+                            .font(.system(size: 30))
+                    }
+                }
                     .foregroundStyle(Theme.groundRGB.color)
                     .frame(width: 76, height: 76)
                     .background(Color.white, in: Circle())

@@ -1,20 +1,61 @@
 import SwiftUI
 
-/// A song's cover, or a quiet navy square with a note where it has none.
+/// Covers from servers, stations and podcasts, fetched once and kept in memory.
+@MainActor
+final class ImageLoader {
+    static let shared = ImageLoader()
+    private let cache = NSCache<NSURL, UIImage>()
+    private var tasks: [URL: Task<UIImage?, Never>] = [:]
+
+    func cached(_ url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
+
+    func image(for url: URL) async -> UIImage? {
+        if let image = cached(url) { return image }
+        if let task = tasks[url] { return await task.value }
+        let task = Task<UIImage?, Never> {
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
+                  (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true else { return nil }
+            return UIImage(data: data)
+        }
+        tasks[url] = task
+        let image = await task.value
+        tasks[url] = nil
+        if let image { cache.setObject(image, forKey: url as NSURL) }
+        return image
+    }
+}
+
+/// A song's cover, or a quiet navy square with a note (or a station or podcast sign) where it has none.
 struct ArtworkView: View {
     @EnvironmentObject private var library: LibraryStore
     let track: Track?
     var size: CGFloat
     var radius: CGFloat = 10
+    @State private var remote: UIImage?
+
+    private var image: UIImage? {
+        guard let track else { return nil }
+        if let local = library.artwork(for: track) { return local }
+        if let remote { return remote }
+        return artworkURL(for: track).flatMap { ImageLoader.shared.cached($0) }
+    }
+
+    private var symbol: String {
+        switch track?.source {
+        case .radio: "dot.radiowaves.left.and.right"
+        case .podcast: "mic.fill"
+        default: "music.note"
+        }
+    }
 
     var body: some View {
         Group {
-            if let track, let image = library.artwork(for: track) {
+            if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 ZStack {
                     LinearGradient(colors: [Theme.midnight, Theme.navy.opacity(0.85)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Image(systemName: "music.note")
+                    Image(systemName: symbol)
                         .font(.system(size: size * 0.34, weight: .medium))
                         .foregroundStyle(Theme.text.opacity(0.75))
                 }
@@ -23,6 +64,11 @@ struct ArtworkView: View {
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .accessibilityHidden(true)
+        .task(id: track?.id) {
+            remote = nil
+            guard let track, !track.hasArtwork, let url = artworkURL(for: track) else { return }
+            remote = await ImageLoader.shared.image(for: url)
+        }
     }
 }
 
@@ -46,7 +92,7 @@ struct TrackRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Text(formatTime(track.duration))
+            Text(track.isLive ? "Live" : track.duration > 0 ? formatTime(track.duration) : "")
                 .font(.system(size: 13).monospacedDigit())
                 .foregroundStyle(Theme.secondary)
         }

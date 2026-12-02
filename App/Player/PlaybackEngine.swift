@@ -24,6 +24,9 @@ final class PlaybackEngine {
     private var orbitOn = false
     private var orbitTimer: DispatchSourceTimer?
     private var orbitStart = Date()
+    /// Playing live radio: audio arrives as buffers, there is no file, and speed stays at 1 (a live stream can't be
+    /// played slower or faster than it arrives).
+    private(set) var isLive = false
     let offline: Bool
 
     /// Called on the main queue when the song plays to its end (not when it is stopped or replaced).
@@ -79,6 +82,10 @@ final class PlaybackEngine {
     func load(_ url: URL) throws {
         let newFile = try AVAudioFile(forReading: url)
         stop()
+        if isLive {
+            isLive = false
+            apply(effects)
+        }
         file = newFile
         startFrame = 0
         let format = newFile.processingFormat
@@ -168,6 +175,41 @@ final class PlaybackEngine {
         }
     }
 
+    // MARK: Live radio
+
+    /// Gets ready for live buffers in `format` and starts playing them as they are scheduled.
+    func startLive(format: AVAudioFormat) throws {
+        stop()
+        file = nil
+        startFrame = 0
+        isLive = true
+        if connectedFormat != format {
+            connectedFormat = format
+            connect(format: format)
+        }
+        apply(effects)
+        try play()
+    }
+
+    func scheduleLive(_ buffer: AVAudioPCMBuffer) {
+        guard isLive else { return }
+        player.scheduleBuffer(buffer, completionHandler: nil)
+    }
+
+    /// Leaves live mode (the station stopped or something else plays).
+    func endLive() {
+        guard isLive else { return }
+        stop()
+        isLive = false
+        apply(effects)
+    }
+
+    /// Seconds of live audio played.
+    var liveTime: TimeInterval {
+        guard isLive, let nodeTime = player.lastRenderTime, let t = player.playerTime(forNodeTime: nodeTime) else { return 0 }
+        return Double(t.sampleTime) / t.sampleRate
+    }
+
     // MARK: Effects
 
     /// Sets every effect at once. Off (`enabled` false) leaves each unit bypassed, so the song is untouched.
@@ -180,9 +222,9 @@ final class PlaybackEngine {
         eq.bands[10].gain = on ? min(max(new.bass, 0), 12) : 0
         eq.bypass = !on || (new.eq.allSatisfy { $0 == 0 } && new.bass == 0)
 
-        let speed = min(max(new.speed, Effects.speedRange.lowerBound), Effects.speedRange.upperBound)
+        let speed = isLive ? 1 : min(max(new.speed, Effects.speedRange.lowerBound), Effects.speedRange.upperBound)
         timePitch.rate = on ? speed : 1
-        timePitch.pitch = on ? new.pitchCents : 0
+        timePitch.pitch = on && !isLive ? new.pitchCents : 0
         timePitch.bypass = !on || (speed == 1 && new.pitchCents == 0)
 
         reverb.loadFactoryPreset(new.space.preset)

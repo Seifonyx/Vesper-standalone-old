@@ -2,25 +2,49 @@ import AVFoundation
 import MediaPlayer
 import SwiftUI
 
-/// What the screens talk to: the queue, the engine, the audio session, and the Lock Screen and Control Center.
+/// What the screens talk to: the queue, the audio outputs, the audio session, and the Lock Screen and Control Center.
+///
+/// A song plays through one of these outputs:
+/// - the engine (files, downloaded server songs and episodes): every Audio Lab effect;
+/// - the engine in live mode (MP3 and AAC radio): every effect but speed;
+/// - the system player (HLS radio, songs still downloading): no effects, and a downloading song moves over to the
+///   engine at the same spot once its file is complete.
 @MainActor
 final class Player: ObservableObject {
+    enum Output: Equatable { case engine, live, stream, spotify }
+
     @Published private(set) var queue = PlayQueue()
     @Published private(set) var isPlaying = false
     @Published private(set) var position: TimeInterval = 0
     @Published private(set) var duration: TimeInterval = 0
     @Published private(set) var lastError: String?
+    @Published private(set) var isLoading = false
+    @Published private(set) var output: Output = .engine
+    /// The song a radio station says is on.
+    @Published private(set) var liveTitle: String?
 
     let engine = PlaybackEngine()
     private let library: LibraryStore
+    /// Set by the app once the sources exist; files play without it.
+    var resolver: MediaResolver?
+    private let stream = StreamPlayer()
+    private var live: LiveStream?
+    private var liveReady = false
+    private var loadGeneration = 0
+    private var handoff: Task<Void, Never>?
     private var ticker: Timer?
     private var observers: [NSObjectProtocol] = []
 
     var current: Track? { queue.current }
+    var isLive: Bool { output == .live }
+    /// Whether the Audio Lab reaches what is playing now.
+    var effectsReach: Bool { output == .engine || output == .live }
 
     init(library: LibraryStore) {
         self.library = library
         engine.onFinished = { [weak self] in self?.songEnded() }
+        stream.onEnd = { [weak self] in self?.songEnded() }
+        stream.onFail = { [weak self] text in self?.fail("Couldn't play this: \(text)") }
         setUpRemoteCommands()
         observeSession()
     }
@@ -35,10 +59,17 @@ final class Player: ObservableObject {
     func togglePlay() { isPlaying ? pause() : resume() }
 
     func resume() {
-        guard current != nil else { return }
+        guard current != nil, !isLoading else { return }
         do {
             try activateSession()
-            try engine.play()
+            switch output {
+            case .engine: try engine.play()
+            case .stream: stream.play()
+            case .live:
+                // A station picks up where it is now, not where you paused.
+                if live == nil, let track = current, let url = track.remoteURL { startLive(url) }
+            case .spotify: break
+            }
             isPlaying = true
             lastError = nil
         } catch {
@@ -49,7 +80,15 @@ final class Player: ObservableObject {
     }
 
     func pause() {
-        engine.pause()
+        switch output {
+        case .engine: engine.pause()
+        case .stream: stream.pause()
+        case .live:
+            live?.stop()
+            live = nil
+            engine.endLive()
+        case .spotify: break
+        }
         isPlaying = false
         refresh()
     }
@@ -61,7 +100,7 @@ final class Player: ObservableObject {
 
     /// Back to this song's start when it has played past 3 seconds, else the song before.
     func previous() {
-        if position > 3 {
+        if position > 3 && !isLive {
             seek(to: 0)
             return
         }
@@ -70,8 +109,16 @@ final class Player: ObservableObject {
     }
 
     func seek(to seconds: TimeInterval) {
-        engine.seek(to: seconds)
-        position = engine.currentTime
+        switch output {
+        case .engine:
+            engine.seek(to: seconds)
+            position = engine.currentTime
+        case .stream:
+            stream.seek(to: seconds)
+            position = seconds
+        case .live, .spotify:
+            return
+        }
         refresh()
     }
 
@@ -86,20 +133,145 @@ final class Player: ObservableObject {
 
     // MARK: Inside
 
+    private func stopOutputs() {
+        handoff?.cancel()
+        handoff = nil
+        live?.stop()
+        live = nil
+        engine.endLive()
+        engine.stop()
+        stream.stop()
+    }
+
     private func startCurrent(playing: Bool) {
         guard let track = current else { return }
-        do {
-            try engine.load(library.url(of: track))
-            duration = engine.duration > 0 ? engine.duration : track.duration
-            position = 0
-            library.markPlayed(track)
-            lastError = nil
-            if playing { resume() } else { refresh() }
-        } catch {
-            lastError = "Couldn't open \(track.title)."
-            isPlaying = false
-            refresh()
+        loadGeneration += 1
+        let generation = loadGeneration
+        stopOutputs()
+        library.markPlayed(track)
+        lastError = nil
+        liveTitle = nil
+        position = 0
+        duration = track.duration
+        isLoading = false
+        if track.source == .file {
+            playFile(library.url(of: track), playing: playing)
+            return
         }
+        guard let resolver else {
+            fail("Couldn't open \(track.title).")
+            return
+        }
+        isLoading = true
+        isPlaying = playing
+        refresh()
+        Task {
+            do {
+                let playable = try await resolver.resolve(track)
+                guard generation == loadGeneration else { return }
+                isLoading = false
+                switch playable {
+                case .file(let url):
+                    playFile(url, playing: playing)
+                case .live(let url):
+                    output = .live
+                    duration = 0
+                    if playing { resume() } else { isPlaying = false; refresh() }
+                    _ = url
+                case .stream(let url, let pending):
+                    output = .stream
+                    stream.load(url)
+                    if playing { resume() } else { isPlaying = false; refresh() }
+                    if let pending {
+                        handoff = Task { [weak self] in
+                            guard let file = try? await pending.value else { return }
+                            guard let self, generation == self.loadGeneration, self.output == .stream else { return }
+                            self.handOff(to: file)
+                        }
+                    }
+                case .spotify:
+                    fail("Spotify isn't connected yet.")
+                }
+            } catch {
+                guard generation == loadGeneration else { return }
+                fail("Couldn't play \(track.title): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func playFile(_ url: URL, playing: Bool) {
+        guard let track = current else { return }
+        do {
+            try engine.load(url)
+            output = .engine
+            duration = engine.duration > 0 ? engine.duration : track.duration
+            if playing { resume() } else { isPlaying = false; refresh() }
+        } catch {
+            fail("Couldn't open \(track.title).")
+        }
+    }
+
+    /// The download finished while the system player streamed it: carry on in the engine from the same spot.
+    private func handOff(to file: URL) {
+        let at = stream.currentTime
+        let playing = isPlaying
+        do {
+            try engine.load(file)
+            stream.stop()
+            output = .engine
+            duration = engine.duration
+            engine.seek(to: at)
+            if playing { try engine.play() }
+        } catch {
+            return
+        }
+        refresh()
+    }
+
+    private func startLive(_ url: URL) {
+        let station = LiveStream()
+        let generation = loadGeneration
+        liveReady = false
+        station.onBuffer = { [weak self] buffer in
+            DispatchQueue.main.async {
+                guard let self, generation == self.loadGeneration, self.live === station else { return }
+                if !self.liveReady {
+                    do {
+                        try self.engine.startLive(format: buffer.format)
+                        self.liveReady = true
+                    } catch {
+                        self.fail("Couldn't start the sound: \(error.localizedDescription)")
+                        return
+                    }
+                }
+                self.engine.scheduleLive(buffer)
+            }
+        }
+        station.onTitle = { [weak self] title in
+            DispatchQueue.main.async {
+                guard let self, generation == self.loadGeneration else { return }
+                self.liveTitle = title
+                self.nowPlayingID = nil
+                self.updateNowPlaying()
+            }
+        }
+        station.onEnd = { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, generation == self.loadGeneration, self.live === station else { return }
+                self.live = nil
+                self.engine.endLive()
+                self.fail(error.map { "The station stopped: \($0.localizedDescription)" } ?? "The station stopped.")
+            }
+        }
+        live = station
+        station.start(url)
+    }
+
+    private func fail(_ text: String) {
+        isLoading = false
+        isPlaying = false
+        lastError = text
+        refresh()
     }
 
     private func songEnded() {
@@ -111,11 +283,12 @@ final class Player: ObservableObject {
     }
 
     private func finishQueue() {
-        engine.stop()
+        stopOutputs()
         isPlaying = false
         // Back to the first song, ready to play again.
-        if queue.jump(to: 0) != nil, let track = current {
+        if queue.jump(to: 0) != nil, let track = current, track.source == .file {
             try? engine.load(library.url(of: track))
+            output = .engine
             duration = engine.duration
         }
         position = 0
@@ -133,7 +306,14 @@ final class Player: ObservableObject {
     }
 
     private func tick() {
-        position = engine.currentTime
+        switch output {
+        case .engine: position = engine.currentTime
+        case .stream:
+            position = stream.currentTime
+            if stream.duration > 0 { duration = stream.duration }
+        case .live: position = engine.liveTime
+        case .spotify: break
+        }
         updateNowPlaying()
     }
 
@@ -154,6 +334,7 @@ final class Player: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if type == .began {
+                    if self.isLive { self.pause() }
                     self.isPlaying = false
                     self.refresh()
                 } else if options.contains(.shouldResume) {
@@ -171,9 +352,17 @@ final class Player: ObservableObject {
         observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine.engine, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isPlaying else { return }
-                let at = self.engine.currentTime
-                self.engine.seek(to: at)
-                self.resume()
+                switch self.output {
+                case .engine:
+                    let at = self.engine.currentTime
+                    self.engine.seek(to: at)
+                    self.resume()
+                case .live:
+                    self.pause()
+                    self.resume()
+                case .stream, .spotify:
+                    break
+                }
             }
         })
     }
@@ -203,7 +392,7 @@ final class Player: ObservableObject {
 
     private func updateNowPlaying() {
         let center = MPNowPlayingInfoCenter.default()
-        guard let track = current else {
+        guard let track = current, output != .spotify else {
             center.nowPlayingInfo = nil
             nowPlayingID = nil
             return
@@ -212,21 +401,40 @@ final class Player: ObservableObject {
         if nowPlayingID != track.id {
             nowPlayingID = track.id
             info = [
-                MPMediaItemPropertyTitle: track.title,
-                MPMediaItemPropertyArtist: track.artist,
+                MPMediaItemPropertyTitle: liveTitle ?? track.title,
+                MPMediaItemPropertyArtist: liveTitle == nil ? track.artist : track.title,
                 MPMediaItemPropertyAlbumTitle: track.album,
+                MPNowPlayingInfoPropertyIsLiveStream: track.isLive,
             ]
             if let image = library.artwork(for: track) {
                 info[MPMediaItemPropertyArtwork] = Self.lockScreenArtwork(image)
+            } else if let url = artworkURL(for: track) {
+                let id = track.id
+                Task { [weak self] in
+                    guard let image = await ImageLoader.shared.image(for: url), let self, self.current?.id == id else { return }
+                    var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+                    info[MPMediaItemPropertyArtwork] = Self.lockScreenArtwork(image)
+                    MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+                }
             }
         }
-        info[MPMediaItemPropertyPlaybackDuration] = duration
+        if !track.isLive { info[MPMediaItemPropertyPlaybackDuration] = duration }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
         // The Lock Screen's clock runs at the Lab's speed.
-        let rate = engine.effects.enabled ? Double(engine.effects.speed) : 1
+        let rate = output == .engine && engine.effects.enabled ? Double(engine.effects.speed) : 1
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? rate : 0.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = rate
         center.nowPlayingInfo = info
         center.playbackState = isPlaying ? .playing : .paused
+    }
+}
+
+/// A cover's address for a track that has one somewhere else.
+@MainActor
+func artworkURL(for track: Track) -> URL? {
+    switch track.source {
+    case .server: ServerStore.shared?.artworkURL(for: track)
+    case .file: nil
+    default: track.artworkRef.flatMap(URL.init(string:))
     }
 }

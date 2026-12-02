@@ -32,6 +32,10 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         ITSAppUsesNonExemptEncryption: false
+        # Radio stations and home servers are often plain http.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Vesper connects to music servers on your network, like Navidrome, Jellyfin or Plex.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.vesper.player
